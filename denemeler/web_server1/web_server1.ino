@@ -1,46 +1,19 @@
 /*
-  ESP32-S3 + L298N : Telefondan tekerlek kontrolu
-  - ESP32 kendi Wi-Fi agini acar: ESP32_S3_Telefon (sifre 12345678)
-  - Telefonda http://192.168.4.1 -> ileri/geri/sol/sag butonlari + hiz ayari
-  - Yon butonuna TEK TIKLA motor doner, DUR (kirmizi) butonuna basinca durur
-  - Guvenlik: sayfa 300 ms'de bir kalp atisi yollar; 1 sn gelmezse
-    (baglanti koparsa / sayfa kapanirsa) motorlar otomatik durur
-  - Tek motor bagliysa sadece A kanali (ENA/IN1/IN2) yeterli; B bos kalabilir
-
-  BAGLANTI (ESP32-S3 -> L298N)
-    GPIO 4  -> ENA   (ENA ustundeki jumper'i CIKAR)
-    GPIO 5  -> IN1
-    GPIO 6  -> IN2
-    GPIO 7  -> ENB   (ENB ustundeki jumper'i CIKAR)
-    GPIO 15 -> IN3
-    GPIO 16 -> IN4
-    GND     -> L298N GND   (ORTAK TOPRAK SART!)
-  L298N 12V girisi -> motor bataryasi (+), GND -> batarya (-)
-  Motor A -> OUT1/OUT2, Motor B -> OUT3/OUT4
-
-  Arduino-ESP32 core 3.x ve 2.x ile derlenir.
+  ESP32-S3 (Boardoza PULSE S32-S3) : Web'den Dahili RGB LED Kontrolu
+  - Wi-Fi AP: ESP32_S3_LED (sifre: 12345678)
+  - Adres   : http://192.168.4.1
+  - Dahili RGB LED pini: GPIO 3 (RGB • IO3)
 */
 
 #include <WiFi.h>
 #include <WebServer.h>
 #include <DNSServer.h>
 
-// ---------- Pinler ----------
-const int ENA = 4;
-const int IN1 = 5;
-const int IN2 = 6;
-const int ENB = 7;
-const int IN3 = 15;
-const int IN4 = 16;
-
-// ---------- PWM ----------
-const int PWM_FREQ = 1000;   // 1 kHz: L298N icin uygun
-const int PWM_RES  = 8;      // 0-255
-const int CH_A = 0;          // sadece core 2.x icin
-const int CH_B = 1;
+// Boardoza PULSE S32-S3 dahili RGB LED pini
+const int LED_PIN = 3;
 
 // ---------- Wi-Fi ----------
-const char* AP_SSID = "ESP32_S3_Telefon";
+const char* AP_SSID = "ESP32_S3_LED";
 const char* AP_PASS = "12345678";
 IPAddress apIP(192, 168, 4, 1);
 
@@ -48,52 +21,57 @@ WebServer server(80);
 DNSServer dnsServer;
 
 // ---------- Durum ----------
-int hiz = 200;                       // 0-255
-unsigned long sonKomutZamani = 0;
-const unsigned long FAILSAFE_MS = 1000;   // 1 sn kalp atisi gelmezse dur
-char aktifYon = 'S';
+char aktifMod = 'O';               // O: Kapali, G: Yesil, R: Kirmizi, B: Mavi, P: Polis, W: Renk Dongusu
+unsigned long blinkAralik = 300;   // ms
+unsigned long sonZaman = 0;
+bool ledAcik = false;
+int adim = 0;
 
-// ---------- PWM yardimcilari (core 2.x / 3.x uyumlu) ----------
-void pwmKur() {
+// ---------- RGB LED yardimcisi (core 2.x / 3.x uyumlu) ----------
+void ledYaz(uint8_t r, uint8_t g, uint8_t b) {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
-  ledcAttach(ENA, PWM_FREQ, PWM_RES);
-  ledcAttach(ENB, PWM_FREQ, PWM_RES);
+  rgbLedWrite(LED_PIN, r, g, b);
 #else
-  ledcSetup(CH_A, PWM_FREQ, PWM_RES); ledcAttachPin(ENA, CH_A);
-  ledcSetup(CH_B, PWM_FREQ, PWM_RES); ledcAttachPin(ENB, CH_B);
+  neopixelWrite(LED_PIN, r, g, b);
 #endif
 }
 
-void pwmYaz(int pin, int deger) {
-#if ESP_ARDUINO_VERSION_MAJOR >= 3
-  ledcWrite(pin, deger);
-#else
-  ledcWrite(pin == ENA ? CH_A : CH_B, deger);
-#endif
-}
+void ledGuncelle() {
+  unsigned long simdi = millis();
 
-// ---------- Motor fonksiyonlari ----------
-// yon: +1 ileri, -1 geri, 0 dur
-void motorA(int yon, int pwm) {
-  digitalWrite(IN1, yon > 0);
-  digitalWrite(IN2, yon < 0);
-  pwmYaz(ENA, yon == 0 ? 0 : pwm);
-}
+  if (aktifMod == 'O') {
+    ledYaz(0, 0, 0);               // Kapali
+    return;
+  }
+  if (aktifMod == 'G') {
+    ledYaz(0, 60, 0);              // Sabit Yesil
+    return;
+  }
 
-void motorB(int yon, int pwm) {
-  digitalWrite(IN3, yon > 0);
-  digitalWrite(IN4, yon < 0);
-  pwmYaz(ENB, yon == 0 ? 0 : pwm);
-}
+  if (simdi - sonZaman < blinkAralik) return;
+  sonZaman = simdi;
+  ledAcik = !ledAcik;
 
-void hareket(char y) {
-  aktifYon = y;
-  switch (y) {
-    case 'F': motorA( 1, hiz); motorB( 1, hiz); break;  // ileri
-    case 'B': motorA(-1, hiz); motorB(-1, hiz); break;  // geri
-    case 'L': motorA(-1, hiz); motorB( 1, hiz); break;  // sola don (yerinde)
-    case 'R': motorA( 1, hiz); motorB(-1, hiz); break;  // saga don (yerinde)
-    default:  motorA( 0, 0);   motorB( 0, 0);   aktifYon = 'S'; break;
+  switch (aktifMod) {
+    case 'R':                      // Kirmizi Yanip Sonme
+      ledYaz(ledAcik ? 60 : 0, 0, 0);
+      break;
+    case 'B':                      // Mavi Yanip Sonme
+      ledYaz(0, 0, ledAcik ? 60 : 0);
+      break;
+    case 'P':                      // Polis (Kirmizi / Mavi)
+      if (ledAcik) ledYaz(60, 0, 0);
+      else         ledYaz(0, 0, 60);
+      break;
+    case 'W': {                    // Renk Dongusu
+      const uint8_t renkler[6][3] = {
+        {60, 0, 0}, {60, 40, 0}, {0, 60, 0},
+        {0, 60, 60}, {0, 0, 60}, {60, 0, 60}
+      };
+      adim = (adim + 1) % 6;
+      ledYaz(renkler[adim][0], renkler[adim][1], renkler[adim][2]);
+      break;
+    }
   }
 }
 
@@ -101,45 +79,46 @@ void hareket(char y) {
 const char SAYFA[] PROGMEM = R"HTML(
 <!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>ESP32 Motor</title>
+<title>ESP32-S3 LED</title>
 <style>
- body{font-family:-apple-system,sans-serif;text-align:center;margin:0;padding:20px;
+ body{font-family:-apple-system,sans-serif;text-align:center;margin:0;padding:24px;
       background:#111;color:#eee;-webkit-user-select:none;user-select:none}
- .grid{display:grid;grid-template-columns:repeat(3,90px);gap:12px;justify-content:center;margin:25px 0}
- button{height:90px;font-size:32px;border:none;border-radius:16px;background:#0a84ff;color:#fff;
-        touch-action:none;-webkit-touch-callout:none}
- button.aktif{background:#30c048}
- #stop{background:#d33}
- input{width:80%}
- #durum{color:#8f8}
+ .grid{display:grid;grid-template-columns:repeat(2,140px);gap:14px;justify-content:center;margin:24px 0}
+ button{height:70px;font-size:17px;font-weight:600;border:none;border-radius:14px;color:#fff;cursor:pointer}
+ button.aktif{outline:3px solid #fff}
+ .g{background:#28a745} .r{background:#dc3545} .b{background:#0a84ff}
+ .p{background:#6f42c1} .w{background:#e67e22} .o{background:#444}
+ input{width:280px}
+ #durum{color:#8f8;margin-top:16px}
 </style></head><body>
-<h2>ESP32-S3 Tekerlek Kontrol</h2>
+<h2>ESP32-S3 LED Kontrol</h2>
 <div class="grid">
- <div></div><button data-d="F">&#9650;</button><div></div>
- <button data-d="L">&#9664;</button><button id="stop" data-d="S">&#9632;</button><button data-d="R">&#9654;</button>
- <div></div><button data-d="B">&#9660;</button><div></div>
+ <button class="g" data-m="G">Sabit Yesil</button>
+ <button class="r" data-m="R">Kirmizi Blink</button>
+ <button class="b" data-m="B">Mavi Blink</button>
+ <button class="p" data-m="P">Polis (K/M)</button>
+ <button class="w" data-m="W">Renk Dongusu</button>
+ <button class="o" data-m="O">Kapat</button>
 </div>
-<p>Hiz: <span id="hv">200</span></p>
-<input type="range" id="hiz" min="0" max="255" value="200">
+<p>Blink Hizi: <span id="hv">300</span> ms</p>
+<input type="range" id="hiz" min="50" max="1000" step="50" value="300">
 <p id="durum">Hazir</p>
 <script>
-let yon='S', zamanlayici=null;
+let mod='O';
 const hizEl=document.getElementById('hiz'), hv=document.getElementById('hv'), durum=document.getElementById('durum');
 function gonder(){
-  fetch('/cmd?d='+yon+'&s='+hizEl.value).then(()=>{durum.textContent='Yon: '+yon})
-    .catch(()=>{durum.textContent='Baglanti yok!'});
+  fetch('/led?m='+mod+'&t='+hizEl.value)
+    .then(()=>{durum.textContent='Aktif Mod: '+mod;})
+    .catch(()=>{durum.textContent='Baglanti yok!';});
 }
-// Tek tiklama: yon butonuna bas -> DUR'a basana kadar (veya baska yon secene kadar) devam eder
-function sec(d){
-  yon=d; gonder();
-  document.querySelectorAll('button').forEach(x=>x.classList.toggle('aktif',x.dataset.d===d && d!=='S'));
-}
-// Kalp atisi: hareket varken 300 ms'de bir ayni komutu tekrar gonder (baglanti kontrolu icin)
-setInterval(()=>{ if(yon!=='S') gonder(); },300);
 document.querySelectorAll('button').forEach(b=>{
-  b.addEventListener('click',()=>sec(b.dataset.d));
+  b.addEventListener('click',()=>{
+    mod=b.dataset.m;
+    document.querySelectorAll('button').forEach(x=>x.classList.toggle('aktif',x.dataset.m===mod));
+    gonder();
+  });
 });
-hizEl.oninput=()=>{hv.textContent=hizEl.value; if(yon!=='S') gonder();};  // hiz canli guncellenir
+hizEl.oninput=()=>{ hv.textContent=hizEl.value; gonder(); };
 </script></body></html>
 )HTML";
 
@@ -147,15 +126,15 @@ void handleRoot() {
   server.send_P(200, "text/html", SAYFA);
 }
 
-void handleCmd() {
-  if (server.hasArg("s")) {
-    hiz = constrain(server.arg("s").toInt(), 0, 255);
+void handleLed() {
+  if (server.hasArg("t")) {
+    blinkAralik = constrain(server.arg("t").toInt(), 50, 1000);
   }
-  char d = server.hasArg("d") ? server.arg("d")[0] : 'S';
-  sonKomutZamani = millis();
-  if (d != aktifYon || d != 'S') {
-    if (d != aktifYon) { Serial.print("Komut: "); Serial.print(d); Serial.print("  hiz: "); Serial.println(hiz); }
-    hareket(d);
+  if (server.hasArg("m")) {
+    aktifMod = server.arg("m")[0];
+    sonZaman = 0; // Yeni moda aninda gec
+    Serial.print("Mod: "); Serial.print(aktifMod);
+    Serial.print("  Hiz: "); Serial.println(blinkAralik);
   }
   server.send(204);
 }
@@ -168,21 +147,16 @@ void handleNotFound() {
 // ---------- Kurulum ----------
 void setup() {
   Serial.begin(115200);
-  delay(1000);
-
-  pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT);
-  pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT);
-  pwmKur();
-  hareket('S');                       // acilista motorlar kesin dursun
+  delay(500);
+  ledYaz(0, 0, 0);
 
   WiFi.mode(WIFI_AP);
   WiFi.softAPConfig(apIP, apIP, IPAddress(255, 255, 255, 0));
-  if (!WiFi.softAP(AP_SSID, AP_PASS, 1, 0, 4)) Serial.println("HATA: AP acilamadi!");
-  WiFi.setTxPower(WIFI_POWER_8_5dBm); // kararlilik icin; menzil lazimsa silebilirsin
+  WiFi.softAP(AP_SSID, AP_PASS, 1, 0, 4);
 
   dnsServer.start(53, "*", apIP);
   server.on("/", handleRoot);
-  server.on("/cmd", handleCmd);
+  server.on("/led", handleLed);
   server.onNotFound(handleNotFound);
   server.begin();
 
@@ -193,10 +167,5 @@ void setup() {
 void loop() {
   dnsServer.processNextRequest();
   server.handleClient();
-
-  // Failsafe: telefon koparsa / sayfa kapanirsa motor durur
-  if (aktifYon != 'S' && millis() - sonKomutZamani > FAILSAFE_MS) {
-    Serial.println("Komut gelmedi -> DUR");
-    hareket('S');
-  }
+  ledGuncelle();
 }
