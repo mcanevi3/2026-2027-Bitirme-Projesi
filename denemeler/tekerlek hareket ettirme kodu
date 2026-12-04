@@ -1,0 +1,307 @@
+/*
+  ESP32-S3 + Kompakt L298N (Tek Motor / Tekerlek Kontrolu)
+  - ESP32 kendi Wi-Fi agini acar: ESP32_S3_Telefon (sifre: 12345678)
+  - Tarayicida http://192.168.4.1 -> Ileri, Dur, Geri butonlari + PWM Hiz ayari
+  - Tek ve net 'click' olayi + hareket varken 800 ms kalp atisi + cakisma onleme
+  - Guvenlik: 1 sn kalp atisi gelmezse motor otomatik durur
+
+  BAGLANTI (ESP32-S3 -> L298N)
+    IO10 (GPIO 10) -> INA (IN1)
+    IO11 (GPIO 11) -> INB (IN2)
+    GND            -> L298N GND (ORTAK TOPRAK SART)
+    L298N +12V/VMS -> Pil paketi (+)
+    L298N GND      -> Pil paketi (-)
+    OUTA / OUTB    -> Tekerlek motoru (2 kablo)
+
+  Arduino-ESP32 core 3.x ve 2.x ile uyumludur.
+*/
+
+#include <WiFi.h>
+#include <WebServer.h>
+#include <DNSServer.h>
+
+// ---------- Pin Tanimlamalari ----------
+const int INA_PIN = 10; // IO10 -> L298N INA
+const int INB_PIN = 11; // IO11 -> L298N INB
+
+// ---------- PWM Ayarlari ----------
+const int PWM_FREQ = 1000; // 1 kHz: DC motor surucu icin uygun frekans
+const int PWM_RES  = 8;    // 8-bit cozunurluk (0 - 255)
+const int CH_INA   = 0;    // Sadece ESP32 Arduino core 2.x icin kanal
+const int CH_INB   = 1;    // Sadece ESP32 Arduino core 2.x icin kanal
+
+// ---------- Wi-Fi AP Ayarlari ----------
+const char* AP_SSID = "ESP32_S3_Telefon";
+const char* AP_PASS = "12345678";
+IPAddress apIP(192, 168, 4, 1);
+
+WebServer server(80);
+DNSServer dnsServer;
+
+// ---------- Sistem Durumu ----------
+int hiz = 200;                         // 0 - 255 arasi PWM hiz degeri
+unsigned long sonKomutZamani = 0;      // Son komut / kalp atisi zamani (ms)
+const unsigned long FAILSAFE_MS = 1000; // 1 saniye komut gelmezse durdur
+char aktifYon = 'S';                   // 'F': Ileri, 'B': Geri, 'S': Dur
+
+// ---------- PWM Yardimci Fonksiyonlari (Core 2.x & 3.x Uyumlu) ----------
+void pwmKur() {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcAttach(INA_PIN, PWM_FREQ, PWM_RES);
+  ledcAttach(INB_PIN, PWM_FREQ, PWM_RES);
+#else
+  ledcSetup(CH_INA, PWM_FREQ, PWM_RES);
+  ledcAttachPin(INA_PIN, CH_INA);
+  ledcSetup(CH_INB, PWM_FREQ, PWM_RES);
+  ledcAttachPin(INB_PIN, CH_INB);
+#endif
+}
+
+void pwmYazPin(int pin, int deger) {
+  deger = constrain(deger, 0, 255);
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcWrite(pin, deger);
+#else
+  int kanal = (pin == INA_PIN) ? CH_INA : CH_INB;
+  ledcWrite(kanal, deger);
+#endif
+}
+
+// ---------- Motor Surus Fonksiyonu ----------
+// yon: 'F' ileri, 'B' geri, 'S' dur
+void motorKontrol(char yon, int pwmDeger) {
+  aktifYon = yon;
+  pwmDeger = constrain(pwmDeger, 0, 255);
+
+  if (yon == 'F') {
+    pwmYazPin(INA_PIN, pwmDeger);
+    pwmYazPin(INB_PIN, 0);
+  } else if (yon == 'B') {
+    pwmYazPin(INA_PIN, 0);
+    pwmYazPin(INB_PIN, pwmDeger);
+  } else {
+    pwmYazPin(INA_PIN, 0);
+    pwmYazPin(INB_PIN, 0);
+    aktifYon = 'S';
+  }
+}
+
+// ---------- Web Kontrol Arayuzu ----------
+const char SAYFA[] PROGMEM = R"HTML(
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+  <title>ESP32-S3 Tekerlek Kontrol</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      text-align: center;
+      margin: 0;
+      padding: 24px 16px;
+      background: #111;
+      color: #eee;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    h2 {
+      margin-top: 0;
+      font-weight: 600;
+    }
+    .panel {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      margin: 24px 0;
+    }
+    button {
+      width: 150px;
+      height: 76px;
+      font-size: 20px;
+      font-weight: 600;
+      border: none;
+      border-radius: 14px;
+      background: #0a84ff;
+      color: #fff;
+      touch-action: manipulation;
+      -webkit-touch-callout: none;
+      cursor: pointer;
+    }
+    button.aktif {
+      background: #30c048;
+    }
+    #stop {
+      background: #d33;
+    }
+    input[type="range"] {
+      width: 80%;
+      max-width: 340px;
+    }
+    #durum {
+      color: #8f8;
+      font-size: 15px;
+      margin-top: 14px;
+    }
+  </style>
+</head>
+<body>
+  <h2>ESP32-S3 Tekerlek Kontrol</h2>
+
+  <div class="panel">
+    <button type="button" id="btnF" data-d="F">ILERI</button>
+    <button type="button" id="stop" data-d="S">DUR</button>
+    <button type="button" id="btnB" data-d="B">GERI</button>
+  </div>
+
+  <p>Hiz: <span id="hv">200</span> / 255</p>
+  <input type="range" id="hiz" min="0" max="255" value="200">
+  <p id="durum">Hazir (Yon: Dur)</p>
+
+  <script>
+    let yon = 'S';
+    let istekSuruyor = false;
+    let bekleyenKomutVar = false;
+
+    const hizEl = document.getElementById('hiz');
+    const hvEl = document.getElementById('hv');
+    const durumEl = document.getElementById('durum');
+
+    function yonEtiketi(kod) {
+      if (kod === 'F') return 'Ileri';
+      if (kod === 'B') return 'Geri';
+      return 'Dur';
+    }
+
+    function gonder() {
+      if (istekSuruyor) {
+        bekleyenKomutVar = true;
+        return;
+      }
+
+      istekSuruyor = true;
+      bekleyenKomutVar = false;
+
+      const hedefYon = yon;
+      const hedefHiz = hizEl.value;
+
+      fetch('/cmd?d=' + hedefYon + '&s=' + hedefHiz, { cache: 'no-store' })
+        .then(() => {
+          durumEl.textContent = 'Yon: ' + yonEtiketi(yon) + ' | Hiz: ' + hizEl.value;
+        })
+        .catch(() => {
+          durumEl.textContent = 'Baglanti koptu!';
+        })
+        .finally(() => {
+          istekSuruyor = false;
+          if (bekleyenKomutVar) {
+            gonder();
+          }
+        });
+    }
+
+    function sec(yeniYon) {
+      yon = yeniYon;
+      document.querySelectorAll('button').forEach(btn => {
+        btn.classList.toggle('aktif', btn.dataset.d === yeniYon && yeniYon !== 'S');
+      });
+      gonder();
+    }
+
+    // Yalnizca hareket varken (yon !== 'S') 800 ms arayla kalp atisi gonderir
+    setInterval(() => {
+      if (yon !== 'S') {
+        gonder();
+      }
+    }, 800);
+
+    // Tek ve net 'click' olayi
+    document.querySelectorAll('button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        sec(btn.dataset.d);
+      });
+    });
+
+    hizEl.oninput = () => {
+      hvEl.textContent = hizEl.value;
+      if (yon !== 'S') {
+        gonder();
+      }
+    };
+  </script>
+</body>
+</html>
+)HTML";
+
+// ---------- HTTP & DNS Yonlendirmeleri ----------
+void handleRoot() {
+  server.send_P(200, "text/html", SAYFA);
+}
+
+void handleCmd() {
+  if (server.hasArg("s")) {
+    hiz = constrain(server.arg("s").toInt(), 0, 255);
+  }
+
+  char d = server.hasArg("d") ? server.arg("d")[0] : 'S';
+  if (d != 'F' && d != 'B' && d != 'S') {
+    d = 'S';
+  }
+
+  sonKomutZamani = millis();
+
+  if (d != aktifYon || d != 'S') {
+    if (d != aktifYon) {
+      Serial.print("Komut: ");
+      Serial.print(d);
+      Serial.print(" | Hiz: ");
+      Serial.println(hiz);
+    }
+    motorKontrol(d, hiz);
+  }
+
+  server.send(204);
+}
+
+void handleNotFound() {
+  server.sendHeader("Location", "http://192.168.4.1/", true);
+  server.send(302, "text/plain", "");
+}
+
+// ---------- Kurulum ----------
+void setup() {
+  Serial.begin(115200);
+  delay(1000);
+
+  pwmKur();
+  motorKontrol('S', 0); // Acilista guvenlik icin motor kapali
+
+  WiFi.mode(WIFI_AP);
+  WiFi.softAPConfig(apIP, apIP, IPAddress(255, 255, 255, 0));
+  if (!WiFi.softAP(AP_SSID, AP_PASS, 1, 0, 4)) {
+    Serial.println("HATA: Wi-Fi AP baslatilamadi!");
+  }
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
+
+  dnsServer.start(53, "*", apIP);
+  server.on("/", handleRoot);
+  server.on("/cmd", handleCmd);
+  server.onNotFound(handleNotFound);
+  server.begin();
+
+  Serial.print("Hazir! Baglanti adresi: http://");
+  Serial.println(WiFi.softAPIP());
+}
+
+// ---------- Ana Dongu ----------
+void loop() {
+  dnsServer.processNextRequest();
+  server.handleClient();
+
+  // Failsafe: baglanti koparsa veya tarayici kapanirsa motoru durdur
+  if (aktifYon != 'S' && (millis() - sonKomutZamani > FAILSAFE_MS)) {
+    Serial.println("Komut zaman asimi (Failsafe) -> Motor durduruldu");
+    motorKontrol('S', 0);
+  }
+}
