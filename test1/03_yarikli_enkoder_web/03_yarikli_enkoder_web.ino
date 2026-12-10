@@ -23,22 +23,18 @@
 #include <WebServer.h>
 #include <DNSServer.h>
 
-// ---------- Pinler ----------
 const int ENC_PIN = 42;   // LM393 DO
 const int RGB_PIN = 3;    // Boardoza dahili RGB LED
 
-// ---------- Enkoder ayarlari ----------
-const int YARIK_SAYISI = 20;               // diskteki yarik sayisi = darbe/tur
+const int YARIK_SAYISI = 20;               // darbe/tur
 const unsigned long DEBOUNCE_US = 500;     // LM393 kenar titresimini yok say
 
-// ---------- Wi-Fi ----------
 const char* AP_SSID = "ESP32_Enkoder";
 const char* AP_PASS = "12345678";
 IPAddress apIP(192, 168, 4, 1);
 WebServer server(80);
 DNSServer dnsServer;
 
-// ---------- Enkoder (kesme) ----------
 volatile unsigned long darbe = 0;
 volatile unsigned long sonKenarUs = 0;
 
@@ -66,9 +62,7 @@ void ledYaz(uint8_t r, uint8_t g, uint8_t b) {
 #endif
 }
 
-// ---------- Olcum ----------
 float rpm = 0;
-
 // ---------- Web sayfasi ----------
 const char SAYFA[] PROGMEM = R"HTML(
 <!DOCTYPE html>
@@ -119,7 +113,6 @@ const char SAYFA[] PROGMEM = R"HTML(
 )HTML";
 
 void handleRoot() { server.send_P(200, "text/html", SAYFA); }
-
 void handleVeri() {
   unsigned long d = darbeOku();
   int acik = digitalRead(ENC_PIN);
@@ -128,7 +121,6 @@ void handleVeri() {
            d, (float)d / YARIK_SAYISI, rpm, acik);
   server.send(200, "application/json", json);
 }
-
 void handleSifirla() {
   noInterrupts();
   darbe = 0;
@@ -136,12 +128,10 @@ void handleSifirla() {
   Serial.println(">> Sayac sifirlandi");
   server.send(204);
 }
-
 void handleNotFound() {
   server.sendHeader("Location", "http://192.168.4.1/", true);
   server.send(302, "text/plain", "");
 }
-
 // ---------- Kurulum ----------
 void setup() {
   Serial.begin(115200);
@@ -168,7 +158,6 @@ void setup() {
   Serial.printf("Wi-Fi: %s / %s  ->  http://192.168.4.1\n", AP_SSID, AP_PASS);
   Serial.println("Diski cevirin; darbe sayisi artmali.");
 }
-
 // ---------- Ana dongu ----------
 unsigned long sonOlcum = 0, sonDarbe = 0, sonYazilan = 0xFFFFFFFF;
 int sonDurum = -1;
@@ -176,14 +165,12 @@ int sonDurum = -1;
 void loop() {
   dnsServer.processNextRequest();
   server.handleClient();
-
   // Sensor durumunu RGB LED'de goster
   int durum = digitalRead(ENC_PIN);
   if (durum != sonDurum) {
     if (durum) ledYaz(0, 40, 0); else ledYaz(40, 0, 0);
     sonDurum = durum;
   }
-
   // Her 500 ms'de rpm hesapla
   unsigned long simdi = millis();
   if (simdi - sonOlcum >= 500) {
@@ -192,7 +179,6 @@ void loop() {
     rpm = ((float)(d - sonDarbe) / YARIK_SAYISI) / dt * 60.0;
     sonDarbe = d;
     sonOlcum = simdi;
-
     // Seri monitore yalnizca deger degisince yaz
     if (d != sonYazilan) {
       Serial.printf("darbe=%lu  tur=%.2f  rpm=%.0f\n", d, (float)d / YARIK_SAYISI, rpm);
