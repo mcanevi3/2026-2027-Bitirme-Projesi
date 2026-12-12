@@ -24,15 +24,15 @@ for i=1:N
     line=readline(s);
     % disp(line);
     data=sscanf(line, "%f:%f");
-    t(i)=data(1);
+    t(i)=data(1)/1000;
     count(i)=data(2);
     
     h.XData = t(1:i); 
-    h.YData = count(1:i)/1000;
+    h.YData = count(1:i);
     drawnow limitrate;
 end
 
-save("run1.mat", "t", "count");
+save("data_usb_serial.mat", "t", "count");
 
 
 clear s;
