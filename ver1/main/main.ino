@@ -79,6 +79,7 @@ void loop() {
   display.setCursor(0, 0);
   display.print(pulse_count);
   display.display();
+  Serial.printf("%lu:%u\r\n",millis(),pulse_count);
 
 
   int res_ENC=digitalRead(ENC_PIN);
