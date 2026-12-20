@@ -1,0 +1,92 @@
+// HC-SR04 + BUZZER: 10 cm'den yakin engelde oter (park sensoru gibi)
+//
+// BAGLANTI:
+//   HC-SR04 VCC  -> +3V3
+//   HC-SR04 GND  -> GND
+//   HC-SR04 TRIG -> IO41
+//   HC-SR04 ECHO -> IO40
+//   Buzzer  (+)  -> IO42   (uzun bacak / "+" isareti)
+//   Buzzer  (-)  -> GND
+//
+// Davranis:
+//   10 cm'den uzak      -> sessiz
+//   10 cm - 4 cm arasi  -> aralikli bip, yaklastikca hizlanir
+//   4 cm'den yakin      -> surekli oter
+
+const int TRIG_PIN   = 41;
+const int ECHO_PIN   = 40;
+const int BUZZER_PIN = 42;
+
+const float UYARI_MESAFESI_CM = 10.0;   // Bu mesafenin altinda oter
+const float SUREKLI_OTME_CM   = 4.0;    // Bu mesafenin altinda surekli oter
+const int   BUZZER_FREKANS    = 2000;   // Hz
+const unsigned long ECHO_ZAMAN_ASIMI_US = 30000;
+
+float mesafe = -1;
+unsigned long sonOlcumMs = 0;
+unsigned long sonBipMs = 0;
+bool buzzerAcik = false;
+
+float mesafeOlc() {
+  digitalWrite(TRIG_PIN, LOW);
+  delayMicroseconds(2);
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG_PIN, LOW);
+  unsigned long sure = pulseIn(ECHO_PIN, HIGH, ECHO_ZAMAN_ASIMI_US);
+  if (sure == 0) return -1;
+  return sure * 0.0343f / 2.0f;
+}
+
+void buzzerAc() {
+  if (!buzzerAcik) { tone(BUZZER_PIN, BUZZER_FREKANS); buzzerAcik = true; }
+}
+
+void buzzerKapat() {
+  if (buzzerAcik) { noTone(BUZZER_PIN); digitalWrite(BUZZER_PIN, LOW); buzzerAcik = false; }
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(1000);
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+  digitalWrite(TRIG_PIN, LOW);
+  digitalWrite(BUZZER_PIN, LOW);
+  Serial.println("HC-SR04 + buzzer basladi (10 cm altinda oter)");
+}
+
+void loop() {
+  unsigned long simdi = millis();
+
+  // Her 60 ms'de bir olcum
+  if (simdi - sonOlcumMs >= 60) {
+    sonOlcumMs = simdi;
+    mesafe = mesafeOlc();
+    if (mesafe < 0) {
+      Serial.println("Yanki yok");
+    } else {
+      Serial.printf("Mesafe: %.1f cm%s\n", mesafe,
+                    (mesafe <= UYARI_MESAFESI_CM) ? "  <-- UYARI!" : "");
+    }
+  }
+
+  // Buzzer kontrolu
+  if (mesafe < 0 || mesafe > UYARI_MESAFESI_CM) {
+    buzzerKapat();                       // Engel yok / uzakta -> sessiz
+  } else if (mesafe <= SUREKLI_OTME_CM) {
+    buzzerAc();                          // Cok yakin -> surekli
+  } else {
+    // 10 cm'de yavas, 4 cm'ye yaklastikca hizlanan bip
+    unsigned long aralik = map((long)(mesafe * 10), (long)(SUREKLI_OTME_CM * 10),
+                               (long)(UYARI_MESAFESI_CM * 10), 80, 500);
+    unsigned long gecen = simdi - sonBipMs;
+    if (gecen >= aralik * 2) {
+      sonBipMs = simdi;
+      buzzerAc();
+    } else if (gecen >= aralik) {
+      buzzerKapat();
+    }
+  }
+}
