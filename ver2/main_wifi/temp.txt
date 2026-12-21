@@ -1,0 +1,281 @@
+/*
+  BAGLANTI (ESP32-S3 -> L298N)
+    IO10 -> IN1 (INA)
+    IO11 -> IN2 (INB)
+    GND  -> L298N GND (ORTAK TOPRAK SART)
+
+*/
+
+#include <WiFi.h>
+#include <WebServer.h>
+#include <DNSServer.h>
+
+// ---------- Pinler ----------
+const int INA_PIN = 10;
+const int INB_PIN = 11;
+
+// ---------- PWM ----------
+const int PWM_FREQ = 1000;
+const int PWM_RES  = 8;
+const int PWM_MAX  = 255;   // Core, 8-bit'te 255'i %100 duty'ye cevirir
+const int CH_INA   = 0;     // Sadece core 2.x
+const int CH_INB   = 1;     // Sadece core 2.x
+
+// ---------- Wi-Fi ----------
+const char* AP_SSID = "ESP32_S3_Telefon";
+const char* AP_PASS = "12345678";
+IPAddress apIP(192, 168, 4, 1);
+
+WebServer server(80);
+DNSServer dnsServer;
+
+// ---------- Durum ----------
+int hiz = 200;
+unsigned long sonKomutZamani = 0;
+const unsigned long FAILSAFE_MS         = 1500;
+const unsigned long YON_DEGISIM_FREN_MS = 150;
+char aktifYon = 'S';
+bool pwmHazir = false;
+int  sonA = -1, sonB = -1;   // Son yazilan degerler (log icin)
+
+// ---------- PWM Kurulum (kontrollu) ----------
+bool pwmKur() {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  bool a = ledcAttach(INA_PIN, PWM_FREQ, PWM_RES);
+  bool b = ledcAttach(INB_PIN, PWM_FREQ, PWM_RES);
+  if (!a) Serial.println("HATA: IO10 PWM baglanamadi!");
+  if (!b) Serial.println("HATA: IO11 PWM baglanamadi!");
+  if (a && b) return true;
+  if (a) ledcDetach(INA_PIN);
+  if (b) ledcDetach(INB_PIN);
+#else
+  bool a = ledcSetup(CH_INA, PWM_FREQ, PWM_RES) != 0;
+  bool b = ledcSetup(CH_INB, PWM_FREQ, PWM_RES) != 0;
+  if (!a) Serial.println("HATA: Kanal 0 (IO10) kurulamadi!");
+  if (!b) Serial.println("HATA: Kanal 1 (IO11) kurulamadi!");
+  if (a && b) {
+    ledcAttachPin(INA_PIN, CH_INA);
+    ledcAttachPin(INB_PIN, CH_INB);
+    return true;
+  }
+#endif
+  // Yedek mod: duz dijital cikis
+  pinMode(INA_PIN, OUTPUT);
+  pinMode(INB_PIN, OUTPUT);
+  Serial.println("UYARI: PWM yok -> digitalWrite moduna gecildi (hiz ayari calismaz)");
+  return false;
+}
+
+void pinYaz(int pin, int deger) {
+  deger = constrain(deger, 0, PWM_MAX);
+  if (!pwmHazir) {
+    digitalWrite(pin, deger > 0 ? HIGH : LOW);
+    return;
+  }
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcWrite(pin, deger);
+#else
+  ledcWrite(pin == INA_PIN ? CH_INA : CH_INB, deger);
+#endif
+}
+
+void pinleriYaz(int a, int b) {
+  pinYaz(INA_PIN, a);
+  pinYaz(INB_PIN, b);
+  if (a != sonA || b != sonB) {
+    Serial.printf("  -> IO10=%3d  IO11=%3d\n", a, b);
+    sonA = a;
+    sonB = b;
+  }
+}
+
+// ---------- Motor ----------
+// 'F' ileri, 'B' geri, 'S' dur (aktif fren)
+void motorKontrol(char yon, int pwmDeger) {
+  pwmDeger = constrain(pwmDeger, 0, PWM_MAX);
+  if (yon != 'F' && yon != 'B') yon = 'S';
+
+  // Ters yone direkt gecis yok: once kisa fren
+  if ((yon == 'F' && aktifYon == 'B') || (yon == 'B' && aktifYon == 'F')) {
+    pinleriYaz(PWM_MAX, PWM_MAX);
+    delay(YON_DEGISIM_FREN_MS);
+  }
+
+  if (yon != aktifYon) {
+    Serial.printf("Komut: %c | Hiz: %d\n", yon, pwmDeger);
+  }
+
+  if (yon == 'F') {
+    pinleriYaz(pwmDeger, 0);
+  } else if (yon == 'B') {
+    pinleriYaz(0, pwmDeger);
+  } else {
+    pinleriYaz(PWM_MAX, PWM_MAX);   // Aktif fren: H,H
+  }
+  aktifYon = yon;
+}
+
+// ---------- Web Arayuzu ----------
+const char SAYFA[] PROGMEM = R"HTML(
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+  <title>ESP32-S3 Tekerlek Kontrol</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+           text-align: center; margin: 0; padding: 24px 16px; background: #111; color: #eee;
+           -webkit-user-select: none; user-select: none; }
+    h2 { margin-top: 0; font-weight: 600; }
+    .panel { display: flex; flex-direction: column; align-items: center; gap: 14px; margin: 24px 0; }
+    button { width: 150px; height: 76px; font-size: 20px; font-weight: 600; border: none;
+             border-radius: 14px; background: #0a84ff; color: #fff; touch-action: manipulation;
+             -webkit-touch-callout: none; cursor: pointer; }
+    button.aktif { background: #30c048; }
+    #stop { background: #d33; }
+    input[type="range"] { width: 80%; max-width: 340px; }
+    #durum { color: #8f8; font-size: 15px; margin-top: 14px; }
+  </style>
+</head>
+<body>
+  <h2>ESP32-S3 Tekerlek Kontrol</h2>
+  <div class="panel">
+    <button type="button" id="btnF" data-d="F">ILERI</button>
+    <button type="button" id="stop" data-d="S">DUR</button>
+    <button type="button" id="btnB" data-d="B">GERI</button>
+  </div>
+  <p>Hiz: <span id="hv">200</span> / 255</p>
+  <input type="range" id="hiz" min="0" max="255" value="200">
+  <p id="durum">Hazir (Yon: Dur)</p>
+
+  <script>
+    let yon = 'S';
+    let istekSuruyor = false;
+    let bekleyenKomutVar = false;
+    const ZAMAN_ASIMI_MS = 600;
+
+    const hizEl = document.getElementById('hiz');
+    const hvEl = document.getElementById('hv');
+    const durumEl = document.getElementById('durum');
+
+    function yonEtiketi(k) { return k === 'F' ? 'Ileri' : (k === 'B' ? 'Geri' : 'Dur'); }
+
+    function istekAt(d, s) {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), ZAMAN_ASIMI_MS);
+      return fetch('/cmd?d=' + d + '&s=' + s, { cache: 'no-store', signal: ctrl.signal })
+        .then(() => { durumEl.textContent = 'Yon: ' + yonEtiketi(d) + ' | Hiz: ' + s; })
+        .catch(() => { durumEl.textContent = 'Baglanti sorunu!'; })
+        .finally(() => clearTimeout(t));
+    }
+
+    function gonder() {
+      if (istekSuruyor) { bekleyenKomutVar = true; return; }
+      istekSuruyor = true;
+      bekleyenKomutVar = false;
+      istekAt(yon, hizEl.value).finally(() => {
+        istekSuruyor = false;
+        if (bekleyenKomutVar) gonder();
+      });
+    }
+
+    function butonlariGuncelle() {
+      document.querySelectorAll('button').forEach(btn => {
+        btn.classList.toggle('aktif', btn.dataset.d === yon && yon !== 'S');
+      });
+    }
+
+    function sec(yeniYon) {
+      yon = yeniYon;
+      butonlariGuncelle();
+      if (yon === 'S') {
+        istekAt('S', hizEl.value);   // DUR kuyruga girmez, aninda gider
+      } else {
+        gonder();
+      }
+    }
+
+    function acilDur() {
+      yon = 'S';
+      butonlariGuncelle();
+      if (navigator.sendBeacon) navigator.sendBeacon('/cmd?d=S&s=0');
+      else istekAt('S', 0);
+    }
+
+    // Hareket varken kalp atisi
+    setInterval(() => { if (yon !== 'S') gonder(); }, 400);
+
+    document.querySelectorAll('button').forEach(btn => {
+      btn.addEventListener('click', () => sec(btn.dataset.d));
+    });
+
+    hizEl.oninput = () => {
+      hvEl.textContent = hizEl.value;
+      if (yon !== 'S') gonder();
+    };
+
+    // Sayfa arka plana duserse / kapanirsa dur
+    document.addEventListener('visibilitychange', () => { if (document.hidden) acilDur(); });
+    window.addEventListener('pagehide', acilDur);
+  </script>
+</body>
+</html>
+)HTML";
+
+// ---------- HTTP ----------
+void handleRoot() {
+  server.send_P(200, "text/html", SAYFA);
+}
+
+void handleCmd() {
+  if (server.hasArg("s")) {
+    hiz = constrain(server.arg("s").toInt(), 0, PWM_MAX);
+  }
+  char d = server.hasArg("d") ? server.arg("d")[0] : 'S';
+  sonKomutZamani = millis();
+  motorKontrol(d, hiz);
+  server.send(204);
+}
+
+void handleNotFound() {
+  server.sendHeader("Location", "http://192.168.4.1/", true);
+  server.send(302, "text/plain", "");
+}
+
+// ---------- Kurulum ----------
+void setup() {
+  Serial.begin(115200);
+  delay(1000);
+
+  pwmHazir = pwmKur();
+  Serial.printf("PWM modu: %s\n", pwmHazir ? "LEDC" : "DIJITAL (yedek)");
+  motorKontrol('S', 0);
+
+  WiFi.mode(WIFI_AP);
+  WiFi.softAPConfig(apIP, apIP, IPAddress(255, 255, 255, 0));
+  if (!WiFi.softAP(AP_SSID, AP_PASS, 1, 0, 4)) {
+    Serial.println("HATA: Wi-Fi AP baslatilamadi!");
+  }
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);   // Kopma olursa bu satiri silip deneyin
+
+  dnsServer.start(53, "*", apIP);
+  server.on("/", handleRoot);
+  server.on("/cmd", handleCmd);
+  server.onNotFound(handleNotFound);
+  server.begin();
+
+  Serial.print("Hazir! Baglanti adresi: http://");
+  Serial.println(WiFi.softAPIP());
+}
+
+// ---------- Dongu ----------
+void loop() {
+  dnsServer.processNextRequest();
+  server.handleClient();
+
+  if (aktifYon != 'S' && (millis() - sonKomutZamani > FAILSAFE_MS)) {
+    Serial.println("Komut zaman asimi (Failsafe) -> Motor durduruldu");
+    motorKontrol('S', 0);
+  }
+}
