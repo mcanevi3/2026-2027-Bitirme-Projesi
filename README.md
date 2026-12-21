@@ -35,3 +35,6 @@ OTA (Over-The-Air, havadan/kablosuz güncelleme), ESP32'ye USB kablosu takmadan 
 - Sonraki her sürümde `ArduinoOTA.begin()`, `ArduinoOTA.handle()` ve Wi-Fi erişim noktası kodu kalmalı. Bunlar silinirse kablosuz yükleme kaybolur ve yeniden USB gerekir.
 - Yükleme bitince robot yeniden başlar, Wi-Fi birkaç saniye kopup geri gelir.
 - Kod hata verip robotu kilitlerse kurtarmak için USB kablosu gerekir.
+
+# ver4/robot_remote.py 
+Grafik arayüz ile wifi üzerinden haberleşen python programı
