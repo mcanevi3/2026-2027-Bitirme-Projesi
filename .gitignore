@@ -53,3 +53,7 @@ dkms.conf
 
 # debug information files
 *.dwo
+
+# Firmware builds made by ota.py
+build/
+__pycache__/
