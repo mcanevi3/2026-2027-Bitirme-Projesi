@@ -1,6 +1,6 @@
 # Project notes: senior thesis (Bitirme Tezi) paperwork
 
-Written 2026-12-23. Niğde Ömer Halisdemir Üniversitesi, Elektrik-Elektronik Mühendisliği. Contains student names and numbers: keep any remote repository **private**.
+Written 2026-12-23. Niğde Ömer Halisdemir Üniversitesi, Elektrik-Elektronik Mühendisliği. Contains student names and numbers. The advisor keeps the repo public until the thesis is done, then makes it private (decided 2026-12-23).
 
 ## People
 - Advisor and user of this repo: **Dr. Öğr. Üyesi Mehmet CANEVİ** (use this full title in forms)
