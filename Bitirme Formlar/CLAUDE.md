@@ -43,3 +43,7 @@ Forms have been edited after generation, so edit the existing files in place; do
 - References and literature summary in 02 were AI-written from reference titles only. The thesis template says to avoid AI for bibliography and citations: students must check and rewrite them
 - Template allows 4 keywords (2015 rules say 6)
 - Files were not fully checked in Word; check page breaks, especially 02 and EK-1 in 07
+
+## Attendance sheet (done 2026-12-23)
+- `5_Yoklama/`: Güz and Bahar PDFs for EEM4000 Bitirme Tezi (I. Öğretim), 3 students, no printed date (advisor writes dates by hand)
+- Same layout as the university's Yoklama Listesi; Computer Engineering student not listed (name unknown)

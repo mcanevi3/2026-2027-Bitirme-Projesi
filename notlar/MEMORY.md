@@ -1,0 +1,6 @@
+- [Parça alımı durumu](parca-alimi-durumu.md) — A/B senaryo listeleri, açık motor kararı (2026-12-09)
+- [Donanım bağlantıları](donanim-baglantilari.md) — pins (IO3 RGB, IO42 LM393, IO41 buzzer, IO48/47 L298N), board facts, open motor items (2026-12-11)
+- [Öğretici çalışma tarzı](ogretici-calisma-tarzi.md) — user writes code themselves; guide/review unless asked to code
+- [MATLAB köprüsü durumu](matlab-koprusu-durumu.md) — USB serial works, WiFi UDP in progress, open items (2026-12-13); ver2 update 2026-12-21
+- [ver4 uzaktan kumanda durumu](ver4-uzaktan-kumanda-durumu.md) — ota.py, ver3/ver4, widget, UDP protocol, encoder analysis + sysid plan, open items (2026-12-21)
+- [Motor seçimi durumu](motor-secimi-durumu.md) — Samm L-type lead, spec files, wheel mounting, open questions (2026-12-21)
